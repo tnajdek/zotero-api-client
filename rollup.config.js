@@ -1,5 +1,4 @@
 import babel from '@rollup/plugin-babel';
-import replace from '@rollup/plugin-replace';
 import sizes from 'rollup-plugin-sizes';
 import commonjs from '@rollup/plugin-commonjs';
 import resolve from '@rollup/plugin-node-resolve';
@@ -13,12 +12,7 @@ const config = {
 	treeshake: {
 		preset: 'smallest',
 		unknownGlobalSideEffects: false,
-		moduleSideEffects: (id) => {
-			if (id.includes('core-js/')) {
-				return true;
-			}
-			return false;
-		}
+		moduleSideEffects: false
 	},
 	output: {
 		format: 'cjs',
@@ -31,10 +25,6 @@ const config = {
 			mainFields: ['browser', 'main']
 		}),
 		commonjs(),
-		replace({
-			preventAssignment: true,
-			'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'development'),
-		}),
 		babel({
 			include: ['src/*.js'],
 			extensions: ['.js'],

@@ -2,29 +2,41 @@ import js from "@eslint/js";
 import globals from "globals";
 
 export default [
-	{ ignores: ["*.js", "**/*.js", "!src/*.js", "!test/*.js"] },
+	// Only lint library sources, tests and root config files
 	{
-		files: ["src/*.js"],
-		...js.configs.recommended,
+		ignores: ["*", "!src/", "!test/", "!*.config.{js,mjs,cjs}", "!.babelrc.cjs"],
+	},
+
+	// ESLint core recommended rules
+	js.configs.recommended,
+
+	// Library sources
+	{
+		files: ["src/**/*.js"],
 		languageOptions: {
-			ecmaVersion: 14,
+			ecmaVersion: "latest",
 			sourceType: "module",
 			globals: {
 				...globals.browser,
 				...globals.node,
 			},
 		},
-		rules: {
-			...js.configs.recommended.rules,
-			"no-console": "off",
+	},
+	// Tests and fixtures
+	{
+		files: ["test/**/*.js"],
+		languageOptions: {
+			ecmaVersion: "latest",
+			sourceType: "module",
+			globals: {
+				...globals.node,
+			},
 		},
 	},
+	// Build tools and config files
 	{
-		files: ["test/*.js"],
-		...js.configs.recommended,
+		files: ["*.config.{js,mjs,cjs}", ".babelrc.cjs"],
 		languageOptions: {
-			ecmaVersion: 14,
-			sourceType: "module",
 			globals: {
 				...globals.node,
 			},

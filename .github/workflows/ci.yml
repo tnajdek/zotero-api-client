@@ -1,6 +1,18 @@
 name: CI
 on: [push]
 jobs:
+  lint:
+    name: Lint
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 'lts/krypton'
+      - run: npm ci
+      - run: npm run lint
   build:
     runs-on: ubuntu-latest
     steps:
@@ -12,7 +24,6 @@ jobs:
       - run: npm install
       - run: npm run build
       - run: npm test
-      - run: npm run lint
       - run: npm run coverage
       - name: Coveralls
         uses: coverallsapp/github-action@v2

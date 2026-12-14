@@ -31,7 +31,7 @@
     "test-watch": "node --test --watch \"test/*.spec.js\"",
     "prepack": "npm run build",
     "postpack": "npm run clean",
-    "lint": "eslint \"src/*.js\" || true",
+    "lint": "eslint .",
     "clean": "node -e \"for (const dir of ['dist','lib']) require('fs').rmSync(dir,{recursive:true,force:true})\"",
     "build": "rollup -c",
     "start": "npm run test-watch"

@@ -1,4 +1,5 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
+import { getEventListeners } from 'node:events';
 import fetchMock from 'fetch-mock';
 import {assert} from 'chai';
 import _request from '../src/request.js';
@@ -1299,6 +1300,41 @@ describe('ZoteroJS request', () => {
 				assert.strictEqual(error, reason);
 				assert.lengthOf(fetchMock.callHistory.calls(), 1);
 			});
+
+			it('should not wait for Retry-After when the request is aborted before the wait starts', async () => {
+				fetchMock.route(url, withRetryAfter(429, '10'));
+				const controller = new AbortController();
+				const mockedFetch = globalThis.fetch;
+				globalThis.fetch = async (...args) => {
+					const response = await mockedFetch(...args);
+					controller.abort();
+					return response;
+				};
+				const start = performance.now();
+				const error = await requestError({retry: 1, resource, signal: controller.signal});
+				assert.isBelow(performance.now() - start, 1000);
+				assert.strictEqual(error, controller.signal.reason);
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			it('should reject with an AbortError when aborted through a signal without a reason, as in browsers lacking AbortSignal.reason', async () => {
+				fetchMock.route(url, withRetryAfter(429, '10'));
+				const controller = new AbortController();
+				Object.defineProperty(controller.signal, 'reason', {value: undefined});
+				setTimeout(() => controller.abort(), 20);
+				const error = await requestError({retry: 1, resource, signal: controller.signal});
+				assert.instanceOf(error, DOMException);
+				assert.strictEqual(error.name, 'AbortError');
+			});
+
+			it('should not leave an abort listener on the signal once the Retry-After delay has elapsed', async () => {
+				fetchMock.route(url, withRetryAfter(429, '0'), {repeat: 1});
+				fetchMock.route(url, multiGetResponseFixture, {repeat: 1});
+				const {signal} = new AbortController();
+				const response = await request({retry: 1, resource, signal});
+				assert.strictEqual(response.options.retryCount, 1);
+				assert.lengthOf(getEventListeners(signal, 'abort'), 0);
+			});
 		});
 
 		describe('Backoff', () => {
@@ -2177,6 +2213,13 @@ describe('ZoteroJS request', () => {
 				fetchMock.route(fileUrl, {headers: {'Backoff': '10'}, body: {exists: 1}});
 				const response = await request({...fileUploadRequest});
 				assert.strictEqual(response.getBackoff(), 10);
+			});
+
+			it('should return null when no API response of a file upload has a Backoff header', async () => {
+				fetchMock.route(fileUrl, inSequence([authorization(), {status: 204}]));
+				fetchMock.once(storageUrl, {status: 201});
+				const response = await request({...fileUploadRequest});
+				assert.isNull(response.getBackoff());
 			});
 		});
 

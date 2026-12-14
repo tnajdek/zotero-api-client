@@ -103,6 +103,7 @@ export interface RequestOptions {
   retry?: number;
   retryDelay?: number | null;
   retryCount?: number;
+  maxRetryAfter?: number;
 
   // Advanced
   pretend?: boolean;
@@ -137,6 +138,7 @@ export class ApiResponse<TData = any> {
   getMeta(): any;
   getVersion(): number | null;
   getServerID(): string | null;
+  getBackoff(): number | null;
 }
 
 export class SchemaResponse<TData = any> extends ApiResponse<TData> {
@@ -239,6 +241,8 @@ export class ErrorResponse extends Error {
   options: RequestOptions;
   getVersion(): number | null;
   getServerID(): string | null;
+  getRetryAfter(): number | null;
+  getBackoff(): number | null;
   getResponseType(): 'ErrorResponse';
 }
 

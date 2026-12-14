@@ -179,6 +179,7 @@ API Reference
         * [.getMeta()](#module_zotero-api-client..ApiResponse+getMeta) ⇒ <code>object</code>
         * [.getVersion()](#module_zotero-api-client..ApiResponse+getVersion) ⇒ <code>number</code>
         * [.getServerID()](#module_zotero-api-client..ApiResponse+getServerID) ⇒ <code>string</code>
+        * [.getBackoff()](#module_zotero-api-client..ApiResponse+getBackoff) ⇒ <code>number</code>
     * [~FullTextStatusResponse](#module_zotero-api-client..FullTextStatusResponse) ⇐ <code>ApiResponse</code>
         * [.getResponseType()](#module_zotero-api-client..FullTextStatusResponse+getResponseType)
         * [.getStatus()](#module_zotero-api-client..FullTextStatusResponse+getStatus) ⇒ <code>string</code>
@@ -215,6 +216,7 @@ API Reference
     * [~FileUploadResponse](#module_zotero-api-client..FileUploadResponse) ⇐ <code>ApiResponse</code>
         * [.getResponseType()](#module_zotero-api-client..FileUploadResponse+getResponseType)
         * [.getVersion()](#module_zotero-api-client..FileUploadResponse+getVersion)
+        * [.getBackoff()](#module_zotero-api-client..FileUploadResponse+getBackoff)
     * [~FileDownloadResponse](#module_zotero-api-client..FileDownloadResponse) ⇐ <code>ApiResponse</code>
         * [.getResponseType()](#module_zotero-api-client..FileDownloadResponse+getResponseType)
     * [~FileUrlResponse](#module_zotero-api-client..FileUrlResponse) ⇐ <code>ApiResponse</code>
@@ -227,6 +229,8 @@ API Reference
     * [~ErrorResponse](#module_zotero-api-client..ErrorResponse) ⇐ <code>Error</code>
         * [.getVersion()](#module_zotero-api-client..ErrorResponse+getVersion) ⇒ <code>number</code>
         * [.getServerID()](#module_zotero-api-client..ErrorResponse+getServerID) ⇒ <code>string</code>
+        * [.getRetryAfter()](#module_zotero-api-client..ErrorResponse+getRetryAfter) ⇒ <code>number</code>
+        * [.getBackoff()](#module_zotero-api-client..ErrorResponse+getBackoff)
         * [.getResponseType()](#module_zotero-api-client..ErrorResponse+getResponseType)
     * [~api()](#module_zotero-api-client..api) ⇒ <code>Object</code>
         * [~api(key, opts)](#module_zotero-api-client..api..api) ⇒ <code>Object</code>
@@ -286,6 +290,7 @@ this class is returned when doing an API request
     * [.getMeta()](#module_zotero-api-client..ApiResponse+getMeta) ⇒ <code>object</code>
     * [.getVersion()](#module_zotero-api-client..ApiResponse+getVersion) ⇒ <code>number</code>
     * [.getServerID()](#module_zotero-api-client..ApiResponse+getServerID) ⇒ <code>string</code>
+    * [.getBackoff()](#module_zotero-api-client..ApiResponse+getBackoff) ⇒ <code>number</code>
 
 <a name="module_zotero-api-client..ApiResponse+getResponseType"></a>
 
@@ -329,6 +334,14 @@ Value of the "Zotero-Server-ID" header in response if present. Identifies the Zo
 
 **Kind**: instance method of [<code>ApiResponse</code>](#module_zotero-api-client..ApiResponse)  
 **Returns**: <code>string</code> - ID of the Zotero instance that produced the response  
+<a name="module_zotero-api-client..ApiResponse+getBackoff"></a>
+
+#### apiResponse.getBackoff() ⇒ <code>number</code>
+Value of the "Backoff" header in response if present. The API sends it when under load,
+	  asking clients to pause non-essential requests. Honouring it is up to the caller
+
+**Kind**: instance method of [<code>ApiResponse</code>](#module_zotero-api-client..ApiResponse)  
+**Returns**: <code>number</code> - Number of seconds to back off for  
 <a name="module_zotero-api-client..FullTextStatusResponse"></a>
 
 ### zotero-api-client~FullTextStatusResponse ⇐ <code>ApiResponse</code>
@@ -608,6 +621,7 @@ Represents a response to a file upload request
 * [~FileUploadResponse](#module_zotero-api-client..FileUploadResponse) ⇐ <code>ApiResponse</code>
     * [.getResponseType()](#module_zotero-api-client..FileUploadResponse+getResponseType)
     * [.getVersion()](#module_zotero-api-client..FileUploadResponse+getVersion)
+    * [.getBackoff()](#module_zotero-api-client..FileUploadResponse+getBackoff)
 
 <a name="module_zotero-api-client..FileUploadResponse+getResponseType"></a>
 
@@ -619,6 +633,11 @@ Represents a response to a file upload request
 #### fileUploadResponse.getVersion()
 **Kind**: instance method of [<code>FileUploadResponse</code>](#module_zotero-api-client..FileUploadResponse)  
 **See**: [getVersion](#module_zotero-api-client..ApiResponse+getVersion)  
+<a name="module_zotero-api-client..FileUploadResponse+getBackoff"></a>
+
+#### fileUploadResponse.getBackoff()
+**Kind**: instance method of [<code>FileUploadResponse</code>](#module_zotero-api-client..FileUploadResponse)  
+**See**: [getBackoff](#module_zotero-api-client..ApiResponse+getBackoff)  
 <a name="module_zotero-api-client..FileDownloadResponse"></a>
 
 ### zotero-api-client~FileDownloadResponse ⇐ <code>ApiResponse</code>
@@ -697,6 +716,8 @@ Represents an error response from the api
 * [~ErrorResponse](#module_zotero-api-client..ErrorResponse) ⇐ <code>Error</code>
     * [.getVersion()](#module_zotero-api-client..ErrorResponse+getVersion) ⇒ <code>number</code>
     * [.getServerID()](#module_zotero-api-client..ErrorResponse+getServerID) ⇒ <code>string</code>
+    * [.getRetryAfter()](#module_zotero-api-client..ErrorResponse+getRetryAfter) ⇒ <code>number</code>
+    * [.getBackoff()](#module_zotero-api-client..ErrorResponse+getBackoff)
     * [.getResponseType()](#module_zotero-api-client..ErrorResponse+getResponseType)
 
 <a name="module_zotero-api-client..ErrorResponse+getVersion"></a>
@@ -714,6 +735,20 @@ Value of the "Zotero-Server-ID" header in response if present. Identifies the Zo
 
 **Kind**: instance method of [<code>ErrorResponse</code>](#module_zotero-api-client..ErrorResponse)  
 **Returns**: <code>string</code> - ID of the Zotero instance that produced the response  
+<a name="module_zotero-api-client..ErrorResponse+getRetryAfter"></a>
+
+#### errorResponse.getRetryAfter() ⇒ <code>number</code>
+Value of the "Retry-After" header in response if present, as seconds from now. The API sends
+	  it with 429 and 503 responses. The request has already been retried as long as the delay
+	  was within "maxRetryAfter" and "retry" allowed another attempt
+
+**Kind**: instance method of [<code>ErrorResponse</code>](#module_zotero-api-client..ErrorResponse)  
+**Returns**: <code>number</code> - Number of seconds to wait before retrying the request  
+<a name="module_zotero-api-client..ErrorResponse+getBackoff"></a>
+
+#### errorResponse.getBackoff()
+**Kind**: instance method of [<code>ErrorResponse</code>](#module_zotero-api-client..ErrorResponse)  
+**See**: [getBackoff](#module_zotero-api-client..ApiResponse+getBackoff)  
 <a name="module_zotero-api-client..ErrorResponse+getResponseType"></a>
 
 #### errorResponse.getResponseType()
@@ -1396,6 +1431,7 @@ Executes request and returns a response. Not meant to be called directly, instea
 | config.cache | <code>String</code> | forwarded to fetch() |
 | config.credentials | <code>String</code> | forwarded to fetch() |
 | config.uploadRegisterOnly | <code>Boolean</code> | this file upload should only perform stage 1 |
-| config.retry | <code>Number</code> | retry this many times after transient error |
-| config.retryDelay | <code>Number</code> | wait this many seconds before retry. If not set an exponential backoff algorithm will be used |
+| config.retry | <code>Number</code> | retry this many times after transient error or a 429/503 response with a "Retry-After" header. In a file upload, each request to the API has its own allowance, and the partial upload and upload registration requests are only retried for "Retry-After" |
+| config.retryDelay | <code>Number</code> | wait this many seconds before retry. If not set an exponential backoff algorithm will be used, waiting at most 60 seconds between attempts. Not used when the response specifies "Retry-After" |
+| config.maxRetryAfter | <code>Number</code> | longest "Retry-After" delay, in seconds, to wait before retrying. A request asking for a longer delay fails without retrying. Defaults to 30 |
 

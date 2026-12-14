@@ -86,11 +86,13 @@ describe('Zotero Api Client', () => {
 				apiAuthorityPart: 'some-other-api.zotero.org',
 				retry: 3,
 				retryDelay: 2,
+				maxRetryAfter: 60,
 			}).api().api().getConfig();
 			assert.equal(request.zoteroApiKey, KEY);
 			assert.equal(request.apiAuthorityPart, 'some-other-api.zotero.org');
 			assert.equal(request.retry, 3);
 			assert.equal(request.retryDelay, 2);
+			assert.equal(request.maxRetryAfter, 60);
 		});
 
 		it('allows independendly configured clients', () => {

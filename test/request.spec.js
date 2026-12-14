@@ -35,6 +35,19 @@ const request = async (opts) => {
 	return 'response' in config && config.response || undefined;
 }
 
+const requestError = opts => request(opts).then(
+	() => {
+		throw new Error('Expected the request to fail');
+	},
+	error => error
+);
+
+const withRetryAfter = (status, retryAfter) => ({
+	status,
+	headers: {'Retry-After': retryAfter},
+	body: 'Too many requests',
+});
+
 describe('ZoteroJS request', () => {
 	beforeEach(() => {
 		fetchMock.mockGlobal().catch(({url}) => {
@@ -1075,6 +1088,60 @@ describe('ZoteroJS request', () => {
 			});
 		}) // timeout 4s: first retry after 1 sec, second after further 2 sec, 1 sec for everything else
 
+		it('should cap the exponential backoff delay at 60 seconds', async t => {
+			const realSetTimeout = globalThis.setTimeout;
+			const timer = t.mock.method(globalThis, 'setTimeout', callback => realSetTimeout(callback, 0));
+			fetchMock.route('begin:https://api.zotero.org/users/475425/items/top', {
+				status: 500,
+				body: 'Nope'
+			}, {repeat: 8});
+			fetchMock.route(
+				'begin:https://api.zotero.org/users/475425/items/top',
+				multiGetResponseFixture,
+				{repeat: 1}
+			);
+
+			const response = await request({
+				retry: 8,
+				resource: {
+					library: 'u475425',
+					items: null,
+					top: null
+				}
+			});
+			assert.deepEqual(
+				timer.mock.calls.map(call => call.arguments[1]),
+				[1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]
+			);
+			assert.strictEqual(response.options.retryCount, 8);
+		});
+
+		it('should not cap an explicit retry delay', async t => {
+			const realSetTimeout = globalThis.setTimeout;
+			const timer = t.mock.method(globalThis, 'setTimeout', callback => realSetTimeout(callback, 0));
+			fetchMock.route('begin:https://api.zotero.org/users/475425/items/top', {
+				status: 500,
+				body: 'Nope'
+			}, {repeat: 1});
+			fetchMock.route(
+				'begin:https://api.zotero.org/users/475425/items/top',
+				multiGetResponseFixture,
+				{repeat: 1}
+			);
+
+			const response = await request({
+				retry: 1,
+				retryDelay: 90,
+				resource: {
+					library: 'u475425',
+					items: null,
+					top: null
+				}
+			});
+			assert.deepEqual(timer.mock.calls.map(call => call.arguments[1]), [90000]);
+			assert.strictEqual(response.options.retryCount, 1);
+		});
+
 		it('should retry request on error immediately configured to do so', async () => {
 			fetchMock.route('begin:https://api.zotero.org/users/475425/items/top', {
 				status: 500,
@@ -1100,6 +1167,161 @@ describe('ZoteroJS request', () => {
 				assert.strictEqual(response.options.retryCount, 5);
 			});
 		})
+	});
+
+	describe('Rate limiting headers', () => {
+		const url = 'begin:https://api.zotero.org/users/475425/items/top';
+		const resource = {library: 'u475425', items: null, top: null};
+
+		describe('Retry-After', () => {
+			it('should retry a 429 response after the delay in Retry-After', async () => {
+				fetchMock.route(url, withRetryAfter(429, '0.2'), {repeat: 1});
+				fetchMock.route(url, multiGetResponseFixture, {repeat: 1});
+				const start = performance.now();
+				const response = await request({retry: 2, resource});
+				assert.isAtLeast(performance.now() - start, 190);
+				assert.instanceOf(response, MultiReadResponse);
+				assert.strictEqual(response.options.retryCount, 1);
+				assert.lengthOf(fetchMock.callHistory.calls(), 2);
+			});
+
+			it('should use Retry-After instead of exponential backoff for a 503 response', async () => {
+				fetchMock.route(url, withRetryAfter(503, '0'), {repeat: 1});
+				fetchMock.route(url, multiGetResponseFixture, {repeat: 1});
+				const start = performance.now();
+				const response = await request({retry: 1, resource});
+				assert.isBelow(performance.now() - start, 500);
+				assert.strictEqual(response.options.retryCount, 1);
+			});
+
+			it('should fail without retrying when Retry-After exceeds maxRetryAfter', async () => {
+				fetchMock.route(url, withRetryAfter(503, '300'));
+				const start = performance.now();
+				const error = await requestError({retry: 2, resource});
+				assert.isBelow(performance.now() - start, 500);
+				assert.instanceOf(error, ErrorResponse);
+				assert.strictEqual(error.getRetryAfter(), 300);
+				assert.strictEqual(error.options.retryCount, 0);
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			for (const maxRetryAfter of [undefined, null]) {
+				it(`should apply the default maxRetryAfter when it is set to ${maxRetryAfter}`, {timeout: 2000}, async () => {
+					fetchMock.route(url, withRetryAfter(429, '0.1'), {repeat: 1});
+					fetchMock.route(url, withRetryAfter(429, '31'), {repeat: 1});
+					const error = await requestError({retry: 2, maxRetryAfter, resource});
+					assert.instanceOf(error, ErrorResponse);
+					assert.strictEqual(error.options.retryCount, 1);
+					assert.strictEqual(error.getRetryAfter(), 31);
+					assert.lengthOf(fetchMock.callHistory.calls(), 2);
+				});
+			}
+
+			it('should retry when Retry-After equals maxRetryAfter', async () => {
+				fetchMock.route(url, withRetryAfter(429, '0.1'), {repeat: 1});
+				fetchMock.route(url, multiGetResponseFixture, {repeat: 1});
+				const response = await request({retry: 1, maxRetryAfter: 0.1, resource});
+				assert.strictEqual(response.options.retryCount, 1);
+			});
+
+			it('should honour a custom maxRetryAfter', async () => {
+				fetchMock.route(url, withRetryAfter(429, '0.1'));
+				const error = await requestError({retry: 1, maxRetryAfter: 0.05, resource});
+				assert.instanceOf(error, ErrorResponse);
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			it('should count Retry-After retries against the retry limit', async () => {
+				fetchMock.route(url, withRetryAfter(429, '0'));
+				const error = await requestError({retry: 2, resource});
+				assert.instanceOf(error, ErrorResponse);
+				assert.strictEqual(error.options.retryCount, 2);
+				assert.strictEqual(error.getRetryAfter(), 0);
+				assert.lengthOf(fetchMock.callHistory.calls(), 3);
+			});
+
+			it('should not retry unless retry is configured', async () => {
+				fetchMock.route(url, withRetryAfter(429, '0'));
+				const error = await requestError({resource});
+				assert.instanceOf(error, ErrorResponse);
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			it('should not retry a 429 response without Retry-After', async () => {
+				fetchMock.route(url, {status: 429, body: 'Too many authentication failures'});
+				const error = await requestError({retry: 2, resource});
+				assert.instanceOf(error, ErrorResponse);
+				assert.isNull(error.getRetryAfter());
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			it('should accept Retry-After as an HTTP-date', async () => {
+				fetchMock.route(url, withRetryAfter(429, new Date(Date.now() - 1000).toUTCString()), {repeat: 1});
+				fetchMock.route(url, multiGetResponseFixture, {repeat: 1});
+				const response = await request({retry: 1, resource});
+				assert.strictEqual(response.options.retryCount, 1);
+			});
+
+			it('should not retry a 429 response with an invalid Retry-After', async () => {
+				fetchMock.route(url, withRetryAfter(429, 'soon'));
+				const error = await requestError({retry: 2, resource});
+				assert.instanceOf(error, ErrorResponse);
+				assert.isNull(error.getRetryAfter());
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			it('should fall back to the retry delay for a 503 response with an invalid Retry-After', async () => {
+				fetchMock.route(url, withRetryAfter(503, 'soon'), {repeat: 1});
+				fetchMock.route(url, multiGetResponseFixture, {repeat: 1});
+				const response = await request({retry: 1, retryDelay: 0, resource});
+				assert.strictEqual(response.options.retryCount, 1);
+			});
+
+			it('should stop waiting for Retry-After when the request is aborted', async () => {
+				fetchMock.route(url, withRetryAfter(429, '10'));
+				const controller = new AbortController();
+				setTimeout(() => controller.abort(), 20);
+				const start = performance.now();
+				const error = await requestError({retry: 1, resource, signal: controller.signal});
+				assert.isBelow(performance.now() - start, 1000);
+				assert.strictEqual(error.name, 'AbortError');
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			it('should stop waiting for exponential backoff when the request is aborted, rejecting with the abort reason', async () => {
+				fetchMock.route(url, {status: 500, body: 'Nope'});
+				const controller = new AbortController();
+				const reason = new Error('Navigated away');
+				setTimeout(() => controller.abort(reason), 20);
+				const start = performance.now();
+				const error = await requestError({retry: 1, resource, signal: controller.signal});
+				assert.isBelow(performance.now() - start, 500);
+				assert.strictEqual(error, reason);
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+		});
+
+		describe('Backoff', () => {
+			it('should expose a Backoff header on a successful response', async () => {
+				fetchMock.route(url, {status: 200, headers: {'Backoff': '120'}, body: multiGetResponseFixture});
+				const response = await request({resource});
+				assert.strictEqual(response.getBackoff(), 120);
+				assert.lengthOf(fetchMock.callHistory.calls(), 1);
+			});
+
+			it('should expose a Backoff header on an ErrorResponse', async () => {
+				fetchMock.route(url, {status: 503, headers: {'Backoff': '120'}, body: 'Service unavailable'});
+				const error = await requestError({resource});
+				assert.instanceOf(error, ErrorResponse);
+				assert.strictEqual(error.getBackoff(), 120);
+			});
+
+			it('should return null when there is no Backoff header', async () => {
+				fetchMock.route(url, multiGetResponseFixture);
+				const response = await request({resource});
+				assert.isNull(response.getBackoff());
+			});
+		});
 	});
 
 	describe('Item write & delete requests', () => {
@@ -1862,6 +2084,102 @@ describe('ZoteroJS request', () => {
 			algorithm: 'xdelta',
 			zoteroApiKey: API_KEY
 		};
+
+		describe('Retry-After and Backoff', () => {
+			const fileUrl = 'begin:https://api.zotero.org/users/475425/items/ABCD1111/file';
+			const storageUrl = 'https://storage.zotero.org';
+			const authorization = (headers = {}) => ({
+				headers,
+				body: {
+					url: storageUrl,
+					contentType: 'text/plain',
+					prefix: 'some prefix',
+					suffix: 'some suffix',
+					uploadKey: 'some key',
+				},
+			});
+			const inSequence = responses => () => responses.shift();
+
+			it('should retry each API request of a file upload after Retry-After, each with its own allowance', async () => {
+				fetchMock.route(fileUrl, inSequence([
+					withRetryAfter(429, '0'),
+					authorization(),
+					withRetryAfter(429, '0'),
+					{status: 204, headers: {'Last-Modified-Version': 42}},
+				]));
+				fetchMock.once(storageUrl, {status: 201});
+				const response = await request({...fileUploadRequest, retry: 1});
+				assert.instanceOf(response, FileUploadResponse);
+				assert.strictEqual(response.getVersion(), 42);
+				assert.strictEqual(response.options.retryCount, 2);
+				assert.lengthOf(fetchMock.callHistory.calls(), 5);
+			});
+
+			it('should retry a partial upload after Retry-After', async () => {
+				fetchMock.route(fileUrl, inSequence([
+					authorization(),
+					withRetryAfter(429, '0'),
+					{status: 204},
+				]));
+				const response = await request({...filePatchPartialRequest, retry: 1});
+				assert.instanceOf(response, FileUploadResponse);
+				assert.strictEqual(response.options.retryCount, 1);
+				const patchCalls = fetchMock.callHistory.calls().filter(({options}) => options.method === 'patch');
+				assert.lengthOf(patchCalls, 2);
+			});
+
+			it('should not retry upload registration after a transient error', async () => {
+				fetchMock.route(fileUrl, inSequence([authorization(), {status: 500, body: 'Nope'}]));
+				fetchMock.once(storageUrl, {status: 201});
+				const error = await requestError({...fileUploadRequest, retry: 2, retryDelay: 0});
+				assert.instanceOf(error, ErrorResponse);
+				assert.match(error.message, /^Upload stage 3: 500/);
+				assert.lengthOf(fetchMock.callHistory.calls(), 3);
+			});
+
+			it('should not retry a partial upload after a transient error', async () => {
+				fetchMock.route(fileUrl, inSequence([authorization(), {status: 500, body: 'Nope'}]));
+				const error = await requestError({...filePatchPartialRequest, retry: 2, retryDelay: 0});
+				assert.instanceOf(error, ErrorResponse);
+				assert.match(error.message, /^Upload stage 2: 500/);
+				assert.lengthOf(fetchMock.callHistory.calls(), 2);
+			});
+
+			it('should not retry the upload to storage', async () => {
+				fetchMock.route(fileUrl, inSequence([authorization()]));
+				fetchMock.route(storageUrl, withRetryAfter(503, '0'));
+				const error = await requestError({...fileUploadRequest, retry: 2});
+				assert.instanceOf(error, ErrorResponse);
+				assert.match(error.message, /^Upload stage 2: 503/);
+				assert.lengthOf(fetchMock.callHistory.calls(), 2);
+			});
+
+			it('should expose Backoff from the latest API response of a full upload', async () => {
+				fetchMock.route(fileUrl, inSequence([
+					authorization({'Backoff': '10'}),
+					{status: 204, headers: {'Backoff': '20'}},
+				]));
+				fetchMock.once(storageUrl, {status: 201});
+				const response = await request({...fileUploadRequest});
+				assert.strictEqual(response.getBackoff(), 20);
+			});
+
+			it('should expose Backoff from the latest API response of a partial upload', async () => {
+				fetchMock.route(fileUrl, inSequence([
+					authorization({'Backoff': '10'}),
+					{status: 204, headers: {'Backoff': '20'}},
+				]));
+				const response = await request({...filePatchPartialRequest});
+				assert.strictEqual(response.getBackoff(), 20);
+			});
+
+			it('should expose Backoff from the authorization response when the file already exists', async () => {
+				fetchMock.route(fileUrl, {headers: {'Backoff': '10'}, body: {exists: 1}});
+				const response = await request({...fileUploadRequest});
+				assert.strictEqual(response.getBackoff(), 10);
+			});
+		});
+
 		it('should upload a new file', () => {
 			let counter = 0;
 			fetchMock.route('https://api.zotero.org/users/475425/items/ABCD1111/file', ({url, options}) => {
@@ -1936,9 +2254,6 @@ describe('ZoteroJS request', () => {
 						assert.propertyVal(config, 'filesize', NEW_FILE.byteLength.toString());
 						assert.property(config, 'mtime');
 						return {
-							headers: {
-								'Last-Modified-Version': 42
-							},
 							body: {
 								'url': 'https://storage.zotero.org',
 								'contentType': 'text/plain',
@@ -1955,7 +2270,10 @@ describe('ZoteroJS request', () => {
 						assert.strictEqual(options.headers['if-match'], FILE_MD5);
 						assert.strictEqual(options.body.byteLength, 28); // xdelta patch size
 						return {
-							status: 204
+							status: 204,
+							headers: {
+								'Last-Modified-Version': 43
+							}
 						};
 					default:
 						throw (new Error(`Counted ${counter} requests to ${url}. Only expected 2 requests.`));
@@ -1964,7 +2282,7 @@ describe('ZoteroJS request', () => {
 			return request(filePatchPartialRequest).then(response => {
 				assert.instanceOf(response, FileUploadResponse);
 				assert.strictEqual(response.getResponseType(), 'FileUploadResponse');
-				assert.strictEqual(response.getVersion(), 42);
+				assert.strictEqual(response.getVersion(), 43);
 				assert.isNotOk(response.getData().exists);
 			});
 		});
@@ -2605,6 +2923,14 @@ describe('ZoteroJS request', () => {
 		it('should return null for getServerID() when there is no response or no headers', () => {
 			assert.isNull(new ApiResponse(null, {}, null).getServerID());
 			assert.isNull(new ApiResponse(null, {}, {}).getServerID());
+		});
+
+		it('should return null for getBackoff() and getRetryAfter() when there is no response or no headers', () => {
+			assert.isNull(new ApiResponse(null, {}, null).getBackoff());
+			assert.isNull(new ApiResponse(null, {}, {}).getBackoff());
+			assert.isNull(new PretendResponse({url: '', fetchConfig: {}}, {}, null).getBackoff());
+			assert.isNull(new ErrorResponse('', '', null, {}).getBackoff());
+			assert.isNull(new ErrorResponse('', '', {}, {}).getRetryAfter());
 		});
 
 		it('should return raw entries verbatim from MultiReadResponse#getData() when they have neither data nor tag', () => {

@@ -1,3 +1,5 @@
+import { parseDelaySeconds, parseRetryAfter } from './headers.js';
+
 const parseIntHeaders = (headers, headerName) => {
 	const value = (headers && headers.get(headerName)) || null;
 	return value === null ? null : parseInt(value, 10);
@@ -71,6 +73,15 @@ class ApiResponse {
 	 */
 	getServerID() {
 		return this.response?.headers?.get('Zotero-Server-ID') ?? null;
+	}
+
+	/**
+	 * Value of the "Backoff" header in response if present. The API sends it when under load,
+	  asking clients to pause non-essential requests. Honouring it is up to the caller
+	 * @return {?number} Number of seconds to back off for
+	 */
+	getBackoff() {
+		return parseDelaySeconds(this.response?.headers?.get('Backoff') ?? null);
 	}
 }
 
@@ -456,14 +467,25 @@ class FileUploadResponse extends ApiResponse {
 	 * @see {@link module:zotero-api-client~ApiResponse#getVersion}
 	 */
 	getVersion() {
-		// full upload will have the latest version in the final register response,
-		// partial upload could have the latest version in the upload response
-		// (because that goes through API), however, currently that's not the case.
-		// If a file existed before, and currently for partial uploads, the latest version
-		// will be in obtained from the initial response
+		// Last-Modified-Version comes from the API request that completed the upload:
+		// registration for a full upload, the PATCH for a partial upload, or
+		// authorization when the file already existed.
+		// The storage upload of a full upload has no version.
 		return parseIntHeaders(this.registerResponse?.headers, 'Last-Modified-Version') ??
 			parseIntHeaders(this.uploadResponse?.headers, 'Last-Modified-Version') ??
 			parseIntHeaders(this.response.headers, 'Last-Modified-Version');
+	}
+
+	/**
+	 * @see {@link module:zotero-api-client~ApiResponse#getBackoff}
+	 */
+	getBackoff() {
+		return parseDelaySeconds(
+			this.registerResponse?.headers?.get('Backoff') ??
+			this.uploadResponse?.headers?.get('Backoff') ??
+			this.response?.headers?.get('Backoff') ??
+			null
+		);
 	}
 }
 
@@ -571,6 +593,23 @@ class ErrorResponse extends Error {
 	 */
 	getServerID() {
 		return this.response?.headers?.get('Zotero-Server-ID') ?? null;
+	}
+
+	/**
+	 * Value of the "Retry-After" header in response if present, as seconds from now. The API sends
+	  it with 429 and 503 responses. The request has already been retried as long as the delay
+	  was within "maxRetryAfter" and "retry" allowed another attempt
+	 * @return {?number} Number of seconds to wait before retrying the request
+	 */
+	getRetryAfter() {
+		return parseRetryAfter(this.response?.headers?.get('Retry-After') ?? null);
+	}
+
+	/**
+	 * @see {@link module:zotero-api-client~ApiResponse#getBackoff}
+	 */
+	getBackoff() {
+		return parseDelaySeconds(this.response?.headers?.get('Backoff') ?? null);
 	}
 
 	/**

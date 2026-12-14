@@ -1,6 +1,7 @@
 import SparkMD5 from 'spark-md5';
 
 
+import { parseRetryAfter } from './headers.js';
 import {
 	ApiResponse, AuthorizeResponse, DeleteResponse, ErrorResponse, FileDownloadResponse,
 	FileUploadResponse, FileUrlResponse, FullTextStatusResponse, MultiReadResponse,
@@ -110,6 +111,7 @@ const defaults = {
 	cache: 'default',
 	credentials: 'omit',
 	format: 'json',
+	maxRetryAfter: 30,
 	method: 'get',
 	mode: 'cors',
 	pretend: false,
@@ -177,13 +179,56 @@ const throwErrorResponse = async (rawResponse, options, requestDesc) => {
 	throw new ErrorResponse(`${requestDesc}${rawResponse.status}: ${rawResponse.statusText}`, reason, rawResponse, options);
 }
 
+const maxBackoffDelay = 60;
+
 const isTransientFailure = response => response.status === 408 || response.status >= 500;
-const sleep = seconds => {
-	return new Promise(resolve => {
-		setTimeout(() => {
-			resolve();
-		}, seconds * 1000);
-	});
+const isRetryAfterStatus = response => response.status === 429 || response.status === 503;
+const getAbortReason = signal => signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
+
+const sleep = (seconds, signal) => new Promise((resolve, reject) => {
+	if (signal?.aborted) {
+		reject(getAbortReason(signal));
+		return;
+	}
+	const onAbort = () => {
+		clearTimeout(timeout);
+		reject(getAbortReason(signal));
+	};
+	const timeout = setTimeout(() => {
+		signal?.removeEventListener('abort', onAbort);
+		resolve();
+	}, seconds * 1000);
+	signal?.addEventListener('abort', onAbort, {once: true});
+});
+
+const fetchWithRetry = async (url, fetchConfig, options, {retryTransientFailures = true} = {}) => {
+	const maxRetryAfter = options.maxRetryAfter ?? defaults.maxRetryAfter;
+	let backoffDelay = typeof (options.retryDelay) === 'number' ? options.retryDelay : 1;
+	let rawResponse = await fetch(url, fetchConfig);
+
+	for (let retries = 0; retries < options.retry; retries++) {
+		const retryAfter = isRetryAfterStatus(rawResponse)
+			? parseRetryAfter(rawResponse.headers.get('Retry-After'))
+			: null;
+		let delay;
+		if (retryAfter !== null) {
+			if (retryAfter > maxRetryAfter) {
+				break;
+			}
+			delay = retryAfter;
+		} else if (retryTransientFailures && isTransientFailure(rawResponse)) {
+			delay = backoffDelay;
+			if (typeof (options.retryDelay) !== 'number') {
+				backoffDelay = Math.min(backoffDelay * 2, maxBackoffDelay);
+			}
+		} else {
+			break;
+		}
+		await sleep(delay, options.signal);
+		options.retryCount++;
+		rawResponse = await fetch(url, fetchConfig);
+	}
+	return rawResponse;
 };
 
 /**
@@ -250,8 +295,9 @@ const sleep = seconds => {
  * @param {String} config.cache - forwarded to fetch()
  * @param {String} config.credentials - forwarded to fetch()
  * @param {Boolean} config.uploadRegisterOnly - this file upload should only perform stage 1
- * @param {Number} config.retry - retry this many times after transient error
- * @param {Number} config.retryDelay - wait this many seconds before retry. If not set an exponential backoff algorithm will be used
+ * @param {Number} config.retry - retry this many times after transient error or a 429/503 response with a "Retry-After" header. In a file upload, each request to the API has its own allowance, and the partial upload and upload registration requests are only retried for "Retry-After"
+ * @param {Number} config.retryDelay - wait this many seconds before retry. If not set an exponential backoff algorithm will be used, waiting at most 60 seconds between attempts. Not used when the response specifies "Retry-After"
+ * @param {Number} config.maxRetryAfter - longest "Retry-After" delay, in seconds, to wait before retrying. A request asking for a longer delay fails without retrying. Defaults to 30
  *
  * @return {Promise} Returns a Promise that will eventually return a response object
  * @throws {Error} If options specify impossible configuration
@@ -342,24 +388,7 @@ const request = async config => {
 		return {response, ...config, source: 'request'};
 	}
 
-	let rawResponse = await fetch(url, fetchConfig);
-
-	if (isTransientFailure(rawResponse) && options.retry > 0) {
-		let retriesCounter = options.retry;
-		let nextRetryDelay = typeof (options.retryDelay) === 'number' ? options.retryDelay : 1;
-		while (retriesCounter > 0) {
-			await sleep(nextRetryDelay);
-			options.retryCount++;
-			rawResponse = await fetch(url, fetchConfig);
-			if (!isTransientFailure(rawResponse)) {
-				break;
-			}
-			if (typeof (options.retryDelay) !== 'number') {
-				nextRetryDelay *= 2;
-			}
-			retriesCounter--;
-		}
-	}
+	const rawResponse = await fetchWithRetry(url, fetchConfig, options);
 
 	if (((hasDefinedKey(options, 'file') || hasDefinedKey(options, 'filePatch')) && hasDefinedKey(options, 'fileName')) || options.uploadRegisterOnly === true) {
 		if (rawResponse.ok) {
@@ -384,11 +413,11 @@ const request = async config => {
 
 					delete fetchConfig.headers['Content-Type'];
 					// upload file patch request
-					uploadResponse = await fetch(uploadUrl, {
+					uploadResponse = await fetchWithRetry(uploadUrl, {
 						...fetchConfig,
 						method: 'PATCH',
 						body: options.filePatch,
-					});
+					}, options, {retryTransientFailures: false});
 					isUploadSuccessful = uploadResponse.status === 204;
 				} else {
 					const encoder = new TextEncoder();
@@ -411,10 +440,10 @@ const request = async config => {
 
 					if (isUploadSuccessful) {
 						// register file request
-						registerResponse = await fetch(url, {
+						registerResponse = await fetchWithRetry(url, {
 							...fetchConfig,
 							body: `upload=${authData.uploadKey}`
-						});
+						}, options, {retryTransientFailures: false});
 						if (!registerResponse.ok) {
 							return await throwErrorResponse(registerResponse, options, 'Upload stage 3: ');
 						}
